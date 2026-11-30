@@ -20,7 +20,7 @@ class RelativeNode final:public rclcpp::Node {
   uint64_t producer_epoch_{},sequence_{};
   int64_t beams_{};
   double angle_min_{},angle_step_{},range_min_{},range_max_{},max_scan_duration_{},status_timeout_{};
-  std::optional<std::pair<uint64_t,uint64_t>> identity_,sequence_identity_;
+  std::optional<std::pair<uint64_t,uint64_t>> identity_;
   std::optional<Stamp> floor_,last_seen_,last_clock_,last_status_stamp_,last_acquisition_end_;
   std::optional<Scan> baseline_;
   Steady::time_point status_received_{};
@@ -55,8 +55,8 @@ class RelativeNode final:public rclcpp::Node {
     const auto next=std::make_pair(m.timeline_epoch,m.source_generations[i-m.source_ids.begin()]);
     if(identity_!=next){
       baseline_.reset();last_seen_.reset();last_acquisition_end_.reset();floor_=*t;identity_=next;
-      // Authorization loss alone must not reuse sequence numbers in a generation.
-      if(sequence_identity_!=next){sequence_identity_=next;sequence_=0;}
+      // The core evidence ledger survives source/timeline reset. Never reuse a
+      // sequence under the same physical producer epoch, regardless of generation.
     }else if(last_status_stamp_&&*t==*last_status_stamp_){
       return; // repeated status must not keep stale authorization alive
     }

@@ -73,7 +73,7 @@ def main():
         scan();state(8)
         scan(size=100);scan();assert len(out)==2
         scan(.34,.43,.02);until(node,lambda:len(out)==3)
-        assert out[-1].source_generation==8 and out[-1].evidence_sequence==1
+        assert out[-1].source_generation==8 and out[-1].evidence_sequence==3
         assert not tf and not legacy
         print("RF2O_RELATIVE_PRODUCER_PASS")
     finally:
