@@ -66,6 +66,9 @@ void CLaserOdometry2D::init(const sensor_msgs::msg::LaserScan& scan,
 {
   // Obtain laser parametes
   RCLCPP_INFO(get_logger(), "Got first Laser Scan .... Configuring node");
+  module_initialized=false;
+  if(scan.ranges.size()<64||scan.ranges.size()>8192||!std::isfinite(scan.angle_increment)||scan.angle_increment<=0||
+     !std::isfinite(scan.angle_min)||!std::isfinite(scan.angle_max)||scan.angle_max<=scan.angle_min)return;
   width = scan.ranges.size();         // Num of samples (size) of the scan laser
   cols = width;						            // Max resolution. Should be similar to the width parameter
   fovh = std::abs(scan.angle_max - scan.angle_min);  // Horizontal Laser's FOV
@@ -86,7 +89,10 @@ void CLaserOdometry2D::init(const sensor_msgs::msg::LaserScan& scan,
 
   // Get the initial laser pose assuming laser is fixed with respect the base_link
   laser_pose_    = robot_initial_pose * laser_pose_on_robot_;
-  laser_oldpose_ = laser_oldpose_;
+  laser_oldpose_ = laser_pose_;
+  robot_pose_=robot_oldpose_=robot_initial_pose;
+  last_increment_=Pose3d::Identity();
+  lin_speed=lateral_speed=ang_speed=0.;
 
 
   // Init rf2o module (internal)
@@ -163,8 +169,10 @@ void CLaserOdometry2D::init(const sensor_msgs::msg::LaserScan& scan,
   kai_abs_     = MatrixS31::Zero();
   kai_loc_old_ = MatrixS31::Zero();
 
+  range_wf=Eigen::Map<const Eigen::RowVectorXf>(scan.ranges.data(),width);
+  createImagePyramid();
   module_initialized = true;
-  last_odom_time = scan.header.stamp;   // the time of this first scan
+  current_scan_time=last_odom_time=scan.header.stamp;   // the time of this first scan
 }
 
 
@@ -204,7 +212,11 @@ bool CLaserOdometry2D::odometryCalculation(const sensor_msgs::msg::LaserScan& sc
   //=====================================
 
   // copy @param scan to internal variable (we already did it for the previous scan)
-  range_wf = Eigen::Map<const Eigen::MatrixXf>(scan.ranges.data(), width, 1);
+  if(!module_initialized||scan.ranges.size()!=width)return false;
+  current_scan_time=scan.header.stamp;
+  const double elapsed=(current_scan_time-last_odom_time).seconds();
+  if(!std::isfinite(elapsed)||elapsed<=0.)return false;
+  range_wf=Eigen::Map<const Eigen::RowVectorXf>(scan.ranges.data(),width);
 
   // Keep record of times
   auto start = get_clock()->now();
@@ -251,24 +263,11 @@ bool CLaserOdometry2D::odometryCalculation(const sensor_msgs::msg::LaserScan& sc
     computeWeights();
 
     // 7. Solve odometry
-    if (num_valid_range > 3)
-    {
-      solveSystemNonLinear();
-      //solveSystemOneLevel();    //without robust-function
-    }
-    else
-    {
-      /// @todo At initialization something
-      /// isn't properly initialized so that
-      /// uninitialized values get propagated
-      /// from 'filterLevelSolution' first call
-      /// Throughout the whole execution. Thus
-      /// this 'continue' that surprisingly works.
+    if(num_valid_range<=3||!solveSystemNonLinear()){
+      if(i+1==ctf_levels){module_initialized=false;return false;}
       continue;
     }
-
-    // 8. Filter solution
-    if (!filterLevelSolution()) return false;
+    if(!filterLevelSolution()){module_initialized=false;return false;}
   } // end pyramid lvls
 
   // Get computation time 
@@ -582,11 +581,11 @@ void CLaserOdometry2D::computeWeights()
           kdtita*(dtita(u)*dtita(u)) +
           k2d*(std::abs(dtitat) + std::abs(dtita2));
 
-      weights(u) = std::sqrt(1.f/w_der);
+      weights(u)=std::isfinite(w_der)?std::sqrt(1.f/std::max(w_der,1e-12f)):0.f;
     }
 
-  const float inv_max = 1.f / weights.maxCoeff();
-  weights = inv_max*weights;
+  const float maximum=weights.maxCoeff();
+  if(maximum>0.f&&std::isfinite(maximum))weights/=maximum;
 }
 
 void CLaserOdometry2D::findNullPoints()
@@ -649,7 +648,7 @@ void CLaserOdometry2D::solveSystemOneLevel()
 }
 
 // Solves the system by considering the Cauchy M-estimator robust-function
-void CLaserOdometry2D::solveSystemNonLinear()
+bool CLaserOdometry2D::solveSystemNonLinear()
 {
   A.resize(num_valid_range, 3); Aw.resize(num_valid_range, 3);
   B.resize(num_valid_range, 1); Bw.resize(num_valid_range, 1);
@@ -679,7 +678,15 @@ void CLaserOdometry2D::solveSystemNonLinear()
   Eigen::MatrixXf AtA, AtB;
   AtA = A.transpose()*A;
   AtB = A.transpose()*B;
-  Var = AtA.ldlt().solve(AtB);
+  auto solve=[&](){
+    if(!AtA.allFinite()||!AtB.allFinite())return false;
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3f> eig(AtA);
+    if(eig.info()!=Eigen::Success||eig.eigenvalues()(2)<=0.f||
+       eig.eigenvalues()(0)<=1e-6f*eig.eigenvalues()(2))return false;
+    Var=AtA.ldlt().solve(AtB);
+    return Var.allFinite();
+  };
+  if(!solve())return false;
 
   //Covariance matrix calculation 	Cov Order -> vx,vy,wz
   Eigen::MatrixXf res(num_valid_range,1);
@@ -700,7 +707,7 @@ void CLaserOdometry2D::solveSystemNonLinear()
   //    printf("\n Aver dt = %f, aver res = %f", aver_dt, aver_res);
 
 
-  const float k = 10.f/aver_dt; //200
+  const float k = 10.f/std::max(aver_dt,1e-6f);
   //float energy = 0.f;
   //for (unsigned int i=0; i<res.rows(); i++)
   //	energy += log(1.f + mrpt::math::square(k*res(i)));
@@ -728,7 +735,7 @@ void CLaserOdometry2D::solveSystemNonLinear()
     //Solve the linear system of equations using a minimum least squares method
     AtA = Aw.transpose()*Aw;
     AtB = Aw.transpose()*Bw;
-    Var = AtA.ldlt().solve(AtB);
+    if(!solve())return false;
     res = A*Var - B;
 
     ////Compute the energy
@@ -738,8 +745,10 @@ void CLaserOdometry2D::solveSystemNonLinear()
     //printf("\nEnergy(%d) = %f", i, energy);
   }
 
-  cov_odo = (1.f/float(num_valid_range-3))*AtA.inverse()*res.squaredNorm();
+  cov_odo=(res.squaredNorm()/float(num_valid_range-3))*AtA.ldlt().solve(Eigen::Matrix3f::Identity());
+  if(!cov_odo.allFinite())return false;
   kai_loc_level_ = Var;
+  return true;
 
   //RCLCPP_INFO_STREAM(get_logger(), "[rf2o] COV_ODO:\n" << cov_odo);
 }
@@ -851,7 +860,7 @@ bool CLaserOdometry2D::filterLevelSolution()
 
   kai_b = Bii.colPivHouseholderQr().solve(kai_loc_level_);
 
-  assert((kai_loc_level_).isApprox(Bii*kai_b, 1e-5) && "Ax=b has no solution." && __LINE__);
+  if(!kai_b.allFinite())return false;
 
   //Second, we have to describe both the old linear and angular speeds in the "eigenvector" basis too
   //-------------------------------------------------------------------------------------------------
@@ -865,18 +874,13 @@ bool CLaserOdometry2D::filterLevelSolution()
 
   kai_loc_sub(0) = -fps*acu_trans(0,2);
   kai_loc_sub(1) = -fps*acu_trans(1,2);
-  if (acu_trans(0,0) > 1.f)
-    kai_loc_sub(2) = 0.f;
-  else
-  {
-    kai_loc_sub(2) = -fps*std::acos(acu_trans(0,0))*rf2o::sign(acu_trans(1,0));
-  }
+  kai_loc_sub(2)=-fps*std::atan2(acu_trans(1,0),acu_trans(0,0));
   kai_loc_sub += kai_loc_old_;
 
   Eigen::Matrix<float,3,1> kai_b_old;
   kai_b_old = Bii.colPivHouseholderQr().solve(kai_loc_sub);
 
-  assert((kai_loc_sub).isApprox(Bii*kai_b_old, 1e-5) && "Ax=b has no solution." && __LINE__);
+  if(!kai_b_old.allFinite())return false;
 
   //Filter speed
   const float cf = 15e3f*std::exp(-float(int(level))),
@@ -892,7 +896,7 @@ bool CLaserOdometry2D::filterLevelSolution()
   //Transform filtered speed to local reference frame and compute transformation
   Eigen::Matrix<float, 3, 1> kai_loc_fil = Bii.inverse().colPivHouseholderQr().solve(kai_b_fil);
 
-  assert((kai_b_fil).isApprox(Bii.inverse()*kai_loc_fil, 1e-5) && "Ax=b has no solution." && __LINE__);
+  if(!kai_loc_fil.allFinite())return false;
 
   //transformation
   const float incrx = kai_loc_fil(0)/fps;
@@ -928,12 +932,7 @@ void CLaserOdometry2D::PoseUpdate()
   kai_loc_(0) = fps*acu_trans(0,2);
   kai_loc_(1) = fps*acu_trans(1,2);
 
-  if (acu_trans(0,0) > 1.f)
-    kai_loc_(2) = 0.f;
-  else
-  {
-    kai_loc_(2) = fps*std::acos(acu_trans(0,0))*rf2o::sign(acu_trans(1,0));
-  }
+  kai_loc_(2)=fps*std::atan2(acu_trans(1,0),acu_trans(0,0));
 
   //cout << endl << "Arc cos (incr tita): " << kai_loc_(2);
 
@@ -985,7 +984,9 @@ void CLaserOdometry2D::PoseUpdate()
   //-------------------------------------------------------------------------------------
   double time_inc_sec = (current_scan_time - last_odom_time).seconds();
   last_odom_time = current_scan_time;
-  lin_speed = acu_trans(0,2) / time_inc_sec;
+  const auto base_delta=robot_oldpose_.inverse()*robot_pose_;
+  lin_speed=base_delta.translation().x()/time_inc_sec;
+  lateral_speed=base_delta.translation().y()/time_inc_sec;
   //double lin_speed = sqrt( mrpt::math::square(robot_oldpose.x()-robot_pose.x()) + mrpt::math::square(robot_oldpose.y()-robot_pose.y()) )/time_inc_sec;
 
   double ang_inc = rf2o::getYaw(robot_pose_.rotation()) -
