@@ -127,6 +127,9 @@ public:
 
   //std::string LaserVarName;				//Name of the topic containing the scan lasers \laser_scan
   float fps;								//In Hz
+  float angle_min{}, angle_max{}, angle_increment{};
+  bool pair_local{false};
+  float level_step(unsigned i) const {return std::ldexp(angle_increment,static_cast<int>(i));}
   float fovh;								//Horizontal FOV
   unsigned int cols;
   unsigned int cols_i;
