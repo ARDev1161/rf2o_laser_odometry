@@ -20,7 +20,7 @@ class RelativeNode final:public rclcpp::Node {
   uint64_t producer_epoch_{},sequence_{};
   int64_t beams_{};
   double angle_min_{},angle_step_{},range_min_{},range_max_{},max_scan_duration_{},status_timeout_{};
-  std::optional<std::pair<uint64_t,uint64_t>> identity_;
+  std::optional<std::pair<uint64_t,uint64_t>> identity_,sequence_identity_;
   std::optional<Stamp> floor_,last_seen_,last_clock_,last_status_stamp_,last_acquisition_end_;
   std::optional<Scan> baseline_;
   Steady::time_point status_received_{};
@@ -54,7 +54,9 @@ class RelativeNode final:public rclcpp::Node {
     if(i==m.source_ids.end()){invalidate();return;}
     const auto next=std::make_pair(m.timeline_epoch,m.source_generations[i-m.source_ids.begin()]);
     if(identity_!=next){
-      baseline_.reset();last_seen_.reset();last_acquisition_end_.reset();floor_=*t;identity_=next;sequence_=0;
+      baseline_.reset();last_seen_.reset();last_acquisition_end_.reset();floor_=*t;identity_=next;
+      // Authorization loss alone must not reuse sequence numbers in a generation.
+      if(sequence_identity_!=next){sequence_identity_=next;sequence_=0;}
     }else if(last_status_stamp_&&*t==*last_status_stamp_){
       return; // repeated status must not keep stale authorization alive
     }
@@ -117,7 +119,7 @@ public:
       throw std::invalid_argument("explicit source, frames, evidence stream and producer epoch required");
     producer_epoch_=static_cast<uint64_t>(epoch);
     calibration_.id=declare_parameter<std::string>("calibration.id","");
-    auto c=declare_parameter<std::vector<double>>("calibration.covariance",{});
+    auto c=declare_parameter<std::vector<double>>("calibration.covariance",std::vector<double>{});
     if(c.size()!=9)throw std::invalid_argument("explicit calibrated 3x3 covariance required");
     for(int i=0;i<3;++i)for(int j=0;j<3;++j)calibration_.covariance(i,j)=c[3*i+j];
     calibration_.min_dt=declare_parameter<double>("calibration.min_dt",0.);
