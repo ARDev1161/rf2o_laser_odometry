@@ -33,12 +33,15 @@ CLaserOdometry2DNode::CLaserOdometry2DNode(): Node("CLaserOdometry2DNode")
   this->get_parameter("base_frame_id", base_frame_id);
   this->declare_parameter<std::string>("odom_frame_id", "odom");
   this->get_parameter("odom_frame_id", odom_frame_id);
-  this->declare_parameter<bool>("publish_tf", true);
+  this->declare_parameter<bool>("publish_tf", false);
   this->get_parameter("publish_tf", publish_tf);
-  this->declare_parameter<std::string>("init_pose_from_topic", "/base_pose_ground_truth");
+  this->declare_parameter<std::string>("init_pose_from_topic", "");
   this->get_parameter("init_pose_from_topic", init_pose_from_topic);
   this->declare_parameter<double>("freq", 10.0);
   this->get_parameter("freq", freq);
+  max_interval_s=declare_parameter<double>("max_interval_s",.5);
+  min_interval_s=declare_parameter<double>("min_interval_s",.001);
+  if(!std::isfinite(freq)||freq<=0||freq>1000||!std::isfinite(max_interval_s)||!std::isfinite(min_interval_s)||min_interval_s<=0||max_interval_s<=min_interval_s)throw std::invalid_argument("invalid timing configuration");
 
   // Init Publishers and Subscribers
   //---------------------------------
@@ -63,7 +66,7 @@ CLaserOdometry2DNode::CLaserOdometry2DNode(): Node("CLaserOdometry2DNode")
     initial_robot_pose.pose.pose.position.x = 0;
     initial_robot_pose.pose.pose.position.y = 0;
     initial_robot_pose.pose.pose.position.z = 0;
-    initial_robot_pose.pose.pose.orientation.w = 0;
+    initial_robot_pose.pose.pose.orientation.w = 1;
     initial_robot_pose.pose.pose.orientation.x = 0;
     initial_robot_pose.pose.pose.orientation.y = 0;
     initial_robot_pose.pose.pose.orientation.z = 0;
@@ -79,45 +82,32 @@ CLaserOdometry2DNode::CLaserOdometry2DNode(): Node("CLaserOdometry2DNode")
  * Keeps the last scan from the 2D lidar to be latter processed
  * On the first laser scan, the node is initialized.
 */
-void CLaserOdometry2DNode::LaserCallBack(const sensor_msgs::msg::LaserScan::SharedPtr new_scan)
+void CLaserOdometry2DNode::LaserCallBack(const sensor_msgs::msg::LaserScan::SharedPtr scan)
 {
-  if (GT_pose_initialized)
-  {
-    // Keep in memory the last received laser_scan
-    last_scan = *new_scan;
-    rf2o_ref.current_scan_time = last_scan.header.stamp;
-    
-    if (rf2o_ref.first_laser_scan == false)
-    {
-      // copy laser range data to rf2o internal variable
-      for (unsigned int i = 0; i < rf2o_ref.width; i++)
-        rf2o_ref.range_wf(i) = new_scan->ranges[i];
-      // inform of new scan available
-      new_scan_available = true;
-    }
-    else
-    {
-      // Initialize module on first scan (from laser params)
-      setLaserPoseFromTf();
-      rf2o_ref.init(last_scan, initial_robot_pose.pose.pose);
-      rf2o_ref.first_laser_scan = false;
-    }
-  }
+  if(!GT_pose_initialized)return;
+  const auto& s=*scan;
+  // R1 supports symmetric angular lattices; general geometry is R2.
+  if(s.header.frame_id.empty()||s.header.stamp.sec<0||s.header.stamp.nanosec>=1000000000u||
+     (s.header.stamp.sec==0&&s.header.stamp.nanosec==0)||s.ranges.size()<64||s.ranges.size()>8192||
+     !std::isfinite(s.angle_min)||!std::isfinite(s.angle_max)||!std::isfinite(s.angle_increment)||
+     s.angle_increment<=0||s.angle_max<=s.angle_min||s.angle_max-s.angle_min>6.28319f||
+     std::abs(s.angle_min+s.angle_max)>1e-3||
+     std::abs((s.angle_max-s.angle_min)-(s.ranges.size()-1)*s.angle_increment)>1e-3||
+     !std::isfinite(s.range_min)||!std::isfinite(s.range_max)||s.range_min<0||s.range_max<=s.range_min)return;
+  last_scan=s;
+  for(auto& r:last_scan.ranges)if(!std::isfinite(r)||r<=0||r<s.range_min||r>s.range_max)r=0;
+  new_scan_available=true;
 }
 
-
-/** 
-   * Gets the laser pose with respect the base_link (through TF)
-   * This allow estimation of the odometry with respect to the robot base reference system.
-   */
 bool CLaserOdometry2DNode::setLaserPoseFromTf()
 {  
+  if(base_frame_id==last_scan.header.frame_id){rf2o_ref.setLaserPose(Pose3d::Identity());return true;}
   bool retrieved = false;  
   geometry_msgs::msg::TransformStamped tf_laser;
 
   try
   {
-    tf_laser = buffer_->lookupTransform(base_frame_id, last_scan.header.frame_id, tf2::TimePointZero);
+    tf_laser = buffer_->lookupTransform(base_frame_id, last_scan.header.frame_id, rclcpp::Time(last_scan.header.stamp));
     retrieved = true;
   }
   catch (tf2::TransformException &ex)
@@ -126,6 +116,12 @@ bool CLaserOdometry2DNode::setLaserPoseFromTf()
     retrieved = false;
   }
 
+  if(!retrieved)return false;
+  const auto& q=tf_laser.transform.rotation;
+  const auto& v=tf_laser.transform.translation;
+  if(!std::isfinite(q.x)||!std::isfinite(q.y)||!std::isfinite(q.z)||!std::isfinite(q.w)||
+     std::abs(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w-1.)>1e-6||std::abs(q.x)>1e-6||std::abs(q.y)>1e-6||
+     !std::isfinite(v.x)||!std::isfinite(v.y)||!std::isfinite(v.z))return false;
   // Keep this transform as Eigen Matrix3d
   tf2::Transform transform;
   tf2::convert(tf_laser.transform, transform);
@@ -161,31 +157,35 @@ bool CLaserOdometry2DNode::scan_available()
 */
 void CLaserOdometry2DNode::process()
 {
-  // Do only run when a new scan is ready 
-  if( rf2o_ref.is_initialized() && scan_available() )
-  {
-    // Process odometry estimation
-    rf2o_ref.odometryCalculation(last_scan);
-
-    // Publish odometry over ROS2 (tf/topic)
-    publish();
-
-    // Do not run on the same data!
-    new_scan_available = false;
+  if(!scan_available())return;
+  new_scan_available=false;
+  const auto stamp=rclcpp::Time(last_scan.header.stamp);
+  if(stamp>get_clock()->now())return;
+  const auto same_geometry=[&](){
+    return baseline_scan.header.frame_id==last_scan.header.frame_id&&
+      baseline_scan.ranges.size()==last_scan.ranges.size()&&
+      baseline_scan.angle_min==last_scan.angle_min&&baseline_scan.angle_increment==last_scan.angle_increment&&
+      baseline_scan.angle_max==last_scan.angle_max&&baseline_scan.range_min==last_scan.range_min&&baseline_scan.range_max==last_scan.range_max;
+  };
+  if(!reset_required){
+    const double dt=(stamp-rclcpp::Time(baseline_scan.header.stamp)).seconds();
+    if(dt==0.)return;
+    if(dt<0.||dt>max_interval_s||!same_geometry())reset_required=true;
+    else if(dt<min_interval_s)return;
   }
-  else
-  {
-    // This is a warning. We depend on laser scans, so no meaning running faster than scan freq.
-    RCLCPP_WARN(get_logger(), "Waiting for laser_scans....");
+  const auto old_mount=rf2o_ref.laser_pose_on_robot_;
+  if(!setLaserPoseFromTf()){reset_required=true;return;}
+  if(!reset_required&&!old_mount.matrix().isApprox(rf2o_ref.laser_pose_on_robot_.matrix(),1e-6))reset_required=true;
+  if(reset_required||!rf2o_ref.is_initialized()){
+    rf2o_ref.init(last_scan,initial_robot_pose.pose.pose);
+    baseline_scan=last_scan;reset_required=!rf2o_ref.is_initialized();
+    return;
   }
+  if(!rf2o_ref.odometryCalculation(last_scan)){reset_required=true;return;}
+  baseline_scan=last_scan;
+  publish();
 }
 
-
-/**
- * This function is used to initialize the robot pose before estimating its odometry.
- * By default the odometry will start from pose_0, but when comparing different methods
- * it may be necessary to start from a different pose.
-*/
 void CLaserOdometry2DNode::initPoseCallBack(const nav_msgs::msg::Odometry::SharedPtr new_initPose)
 {
   // Initialize module on first GT pose. Else do Nothing!
@@ -221,7 +221,7 @@ void CLaserOdometry2DNode::publish()
   //set the velocity
   odom.child_frame_id = base_frame_id;
   odom.twist.twist.linear.x = rf2o_ref.lin_speed;    //linear speed
-  odom.twist.twist.linear.y = 0.0;
+  odom.twist.twist.linear.y = rf2o_ref.lateral_speed;
   odom.twist.twist.angular.z = rf2o_ref.ang_speed;   //angular speed
   //publish the message
   odom_pub->publish(odom);

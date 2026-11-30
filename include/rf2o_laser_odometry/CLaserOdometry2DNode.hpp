@@ -22,7 +22,10 @@ public:
 
   // Params & vars
   CLaserOdometry2D    rf2o_ref;
-  bool                publish_tf, new_scan_available;
+  bool                publish_tf{}, new_scan_available{};
+  double max_interval_s{}, min_interval_s{};
+  sensor_msgs::msg::LaserScan baseline_scan;
+  bool reset_required{true};
   double              freq;
   std::string         laser_scan_topic;
   std::string         odom_topic;

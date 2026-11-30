@@ -22,6 +22,8 @@
 #include <iostream>
 #include <fstream>
 #include <numeric>
+#include <cmath>
+#include <algorithm>
 // ROS headers
 #include <rclcpp/rclcpp.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -135,7 +137,7 @@ public:
   unsigned int iter_irls;
   float g_mask[5];
 
-  double lin_speed, ang_speed;
+  double lin_speed{}, lateral_speed{}, ang_speed{};
 
   //rclcpp::wall	m_runtime;
 
@@ -165,7 +167,7 @@ public:
   void computeWeights();
   void findNullPoints();
   void solveSystemOneLevel();
-  void solveSystemNonLinear();
+  bool solveSystemNonLinear();
   bool filterLevelSolution();
   void PoseUpdate();
   void Reset(const Pose3d& ini_pose/*, CObservation2DRangeScan scan*/);

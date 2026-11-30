@@ -7,3 +7,5 @@ For every scanned point we formulate the range flow constraint equation in terms
 The very low computational cost (0.9 milliseconds on a single CPU core) together whit its high precision, makes RF2O a suitable method for those robotic applications that require planar odometry.
 
 For a full description of the algorithm, please refer to: **Planar Odometry from a Radial Laser Scanner. A Range Flow-based Approach. ICRA 2016** Available at: http://mapir.uma.es/papersrepo/2016/2016_Jaimez_ICRA_RF2O.pdf
+## Fork development
+See [roadmap](docs/roadmap.md). Default TF and ground-truth initialization disabled. Legacy Odometry has unknown covariance, diagnostic only; it may reset after a gap. R1 admits symmetric angular lattices only; arbitrary geometry is R2. Native interval output and validated uncertainty are subsequent gates. Jazzy x86-64/AArch64 CI.
