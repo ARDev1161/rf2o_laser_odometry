@@ -541,7 +541,7 @@ void CLaserOdometry2D::computeNormals()
   {
     if (null(u) == 0.f)
     {
-      const float tita = -0.5f*fovh + float(u)*incr_tita;
+      const float tita = angle_min + float(u)*incr_tita;
       const float alfa = -std::atan2(2.f*dtita(u), 2.f*range[image_level](u)*incr_tita);
       norm_ang(u) = tita + alfa;
       if (norm_ang(u) < -M_PI)
@@ -832,7 +832,7 @@ void CLaserOdometry2D::performWarping()
   {
     if (wacu(u) > 0.f)
     {
-      const float tita = -0.5f*fovh + float(u)/kdtita;
+      const float tita = angle_min + float(u)/kdtita;
       range_warped[image_level](u) /= wacu(u);
       xx_warped[image_level](u) = range_warped[image_level](u)*std::cos(tita);
       yy_warped[image_level](u) = range_warped[image_level](u)*std::sin(tita);
