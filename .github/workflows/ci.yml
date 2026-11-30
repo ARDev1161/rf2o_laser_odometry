@@ -25,3 +25,45 @@ jobs:
           colcon build --paths . --cmake-args -DCMAKE_BUILD_TYPE=Release
           colcon test --paths . --event-handlers console_direct+
           colcon test-result --verbose
+
+  relative:
+    name: Installed relative producer (x86-64)
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/odom_ros2
+          ref: 67ff12a16bba4193393ee453237ed1552ea34b6f
+          path: .deps/odom_ros2
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: c80735058d01957dbb222f84cc4b93d06371de2d
+          path: .deps/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: .deps/kalman
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y libeigen3-dev python3-numpy python3-colcon-common-extensions ros-jazzy-ament-cmake-gtest ros-jazzy-tf2-geometry-msgs ros-jazzy-tf2-msgs ros-jazzy-rclcpp-lifecycle ros-jazzy-diagnostic-msgs ros-jazzy-std-srvs ros-jazzy-rosidl-default-generators ros-jazzy-rosidl-default-runtime
+      - name: Build installed wrapper and RF2O relative process
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          cmake -S .deps/libodom -B /tmp/core-build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/tmp/core-install -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/.deps/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build /tmp/core-build -j2
+          cmake --install /tmp/core-build
+          colcon build --paths .deps/odom_ros2 --build-base /tmp/odom-build --install-base /tmp/odom-install --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -Dlibodom_ROOT=/tmp/core-install -DODOM_ROS2_BACKENDS=mherb
+          source /tmp/odom-install/setup.bash
+          export RF2O_WITH_ODOM_ROS2=1
+          colcon build --paths . --cmake-args -DCMAKE_BUILD_TYPE=Release -DRF2O_WITH_ODOM_ROS2=ON
+          source install/setup.bash
+          ROS_DOMAIN_ID=79 python3 test/relative_producer.py

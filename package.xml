@@ -11,5 +11,6 @@
   <depend>eigen</depend>
   <exec_depend>launch</exec_depend><exec_depend>launch_ros</exec_depend>
   <test_depend>ament_cmake_gtest</test_depend>
+  <depend condition="$RF2O_WITH_ODOM_ROS2 == 1">odom_ros2</depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>
