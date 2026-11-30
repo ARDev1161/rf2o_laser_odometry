@@ -71,6 +71,7 @@ void CLaserOdometry2D::init(const sensor_msgs::msg::LaserScan& scan,
      !std::isfinite(scan.angle_min)||!std::isfinite(scan.angle_max)||scan.angle_max<=scan.angle_min)return;
   width = scan.ranges.size();         // Num of samples (size) of the scan laser
   cols = width;						            // Max resolution. Should be similar to the width parameter
+  angle_min=scan.angle_min;angle_max=scan.angle_max;angle_increment=scan.angle_increment;
   fovh = std::abs(scan.angle_max - scan.angle_min);  // Horizontal Laser's FOV
   ctf_levels = 5;                     // Coarse-to-Fine levels
   iter_irls  = 5;                     // Num iterations to solve iterative reweighted least squares
@@ -212,7 +213,7 @@ bool CLaserOdometry2D::odometryCalculation(const sensor_msgs::msg::LaserScan& sc
   //=====================================
 
   // copy @param scan to internal variable (we already did it for the previous scan)
-  if(!module_initialized||scan.ranges.size()!=width)return false;
+  if(!module_initialized||scan.ranges.size()!=width||scan.angle_min!=angle_min||scan.angle_max!=angle_max||scan.angle_increment!=angle_increment)return false;
   current_scan_time=scan.header.stamp;
   const double elapsed=(current_scan_time-last_odom_time).seconds();
   if(!std::isfinite(elapsed)||elapsed<=0.)return false;
@@ -437,7 +438,7 @@ void CLaserOdometry2D::createImagePyramid()
     {
       if (range[i](u) > 0.f)
       {
-        const float tita = -0.5*fovh + float(u)*fovh/float(cols_i-1);
+        const float tita = angle_min + float(u)*level_step(i);
         xx[i](u) = range[i](u)*std::cos(tita);
         yy[i](u) = range[i](u)*std::sin(tita);
       }
@@ -535,12 +536,12 @@ void CLaserOdometry2D::computeNormals()
   normy.setConstant(1, cols, 0.f);
   norm_ang.setConstant(1, cols, 0.f);
 
-  const float incr_tita = fovh/float(cols_i-1);
+  const float incr_tita = level_step(image_level);
   for (unsigned int u=0; u<cols_i; u++)
   {
     if (null(u) == 0.f)
     {
-      const float tita = -0.5f*fovh + float(u)*incr_tita;
+      const float tita = angle_min + float(u)*incr_tita;
       const float alfa = -std::atan2(2.f*dtita(u), 2.f*range[image_level](u)*incr_tita);
       norm_ang(u) = tita + alfa;
       if (norm_ang(u) < -M_PI)
@@ -612,7 +613,7 @@ void CLaserOdometry2D::solveSystemOneLevel()
   B.resize(num_valid_range, 1);
 
   unsigned int cont = 0;
-  const float kdtita = (cols_i-1)/fovh;
+  const float kdtita = 1.f/level_step(image_level);
 
   //Fill the matrix A and the vector B
   //The order of the variables will be (vx, vy, wz)
@@ -622,7 +623,7 @@ void CLaserOdometry2D::solveSystemOneLevel()
     {
       // Precomputed expressions
       const float tw = weights(u);
-      const float tita = -0.5*fovh + u/kdtita;
+      const float tita = angle_min + u/kdtita;
 
       //Fill the matrix A
       A(cont, 0) = tw*(std::cos(tita) + dtita(u)*kdtita*std::sin(tita)/range_inter[image_level](u));
@@ -653,7 +654,7 @@ bool CLaserOdometry2D::solveSystemNonLinear()
   A.resize(num_valid_range, 3); Aw.resize(num_valid_range, 3);
   B.resize(num_valid_range, 1); Bw.resize(num_valid_range, 1);
   unsigned int cont = 0;
-  const float kdtita = float(cols_i-1)/fovh;
+  const float kdtita = 1.f/level_step(image_level);
 
   //Fill the matrix A and the vector B
   //The order of the variables will be (vx, vy, wz)
@@ -663,7 +664,7 @@ bool CLaserOdometry2D::solveSystemNonLinear()
     {
       // Precomputed expressions
       const float tw = weights(u);
-      const float tita = -0.5*fovh + u/kdtita;
+      const float tita = angle_min + u/kdtita;
 
       //Fill the matrix A
       A(cont, 0) = tw*(std::cos(tita) + dtita(u)*kdtita*std::sin(tita)/range_inter[image_level](u));
@@ -779,7 +780,7 @@ void CLaserOdometry2D::performWarping()
   range_warped[image_level].setConstant(1, cols_i, 0.f);
 
   const float cols_lim = float(cols_i-1);
-  const float kdtita = cols_lim/fovh;
+  const float kdtita = 1.f/level_step(image_level);
 
   for (unsigned int j = 0; j<cols_i; j++)
   {
@@ -792,7 +793,11 @@ void CLaserOdometry2D::performWarping()
       const float range_w = std::sqrt(x_w*x_w + y_w*y_w);
 
       //Calculate warping
-      const float uwarp = kdtita*(tita_w + 0.5*fovh);
+      // Unwrap atan2 into the actual scan's angular interval, including scans crossing pi.
+      float relative=std::fmod(tita_w-angle_min,6.28318530718f);
+      if(relative<0.f)relative+=6.28318530718f;
+      if(relative>6.28318530718f-1e-6f)relative=0.f;
+      const float uwarp=kdtita*relative;
 
       //The warped pixel (which is not integer in general) contributes to all the surrounding ones
       if (( uwarp >= 0.f)&&( uwarp < cols_lim))
@@ -827,7 +832,7 @@ void CLaserOdometry2D::performWarping()
   {
     if (wacu(u) > 0.f)
     {
-      const float tita = -0.5f*fovh + float(u)/kdtita;
+      const float tita = angle_min + float(u)/kdtita;
       range_warped[image_level](u) /= wacu(u);
       xx_warped[image_level](u) = range_warped[image_level](u)*std::cos(tita);
       yy_warped[image_level](u) = range_warped[image_level](u)*std::sin(tita);
@@ -843,6 +848,19 @@ void CLaserOdometry2D::performWarping()
 
 bool CLaserOdometry2D::filterLevelSolution()
 {
+  if(pair_local){
+    // Use only the current pair's increment correction, without the preceding
+    // pair's velocity prior. The multilevel covariance is still NOT a final
+    // delta covariance; that is the separate R3 gate.
+    if(!kai_loc_level_.allFinite())return false;
+    const float rot=kai_loc_level_(2)/fps;
+    auto& transform=transformations[level];
+    transform.setIdentity();
+    transform(0,0)=std::cos(rot);transform(0,1)=-std::sin(rot);
+    transform(1,0)=std::sin(rot);transform(1,1)=std::cos(rot);
+    transform(0,2)=kai_loc_level_(0)/fps;transform(1,2)=kai_loc_level_(1)/fps;
+    return transform.allFinite();
+  }
   //		Calculate Eigenvalues and Eigenvectors
   //----------------------------------------------------------
   Eigen::SelfAdjointEigenSolver<Eigen::MatrixXf> eigensolver(cov_odo);

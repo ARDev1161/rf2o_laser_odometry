@@ -41,6 +41,7 @@ CLaserOdometry2DNode::CLaserOdometry2DNode(): Node("CLaserOdometry2DNode")
   this->get_parameter("freq", freq);
   max_interval_s=declare_parameter<double>("max_interval_s",.5);
   min_interval_s=declare_parameter<double>("min_interval_s",.001);
+  rf2o_ref.pair_local=declare_parameter<bool>("pair_local",false);
   if(!std::isfinite(freq)||freq<=0||freq>1000||!std::isfinite(max_interval_s)||!std::isfinite(min_interval_s)||min_interval_s<=0||max_interval_s<=min_interval_s)throw std::invalid_argument("invalid timing configuration");
 
   // Init Publishers and Subscribers
@@ -86,12 +87,10 @@ void CLaserOdometry2DNode::LaserCallBack(const sensor_msgs::msg::LaserScan::Shar
 {
   if(!GT_pose_initialized)return;
   const auto& s=*scan;
-  // R1 supports symmetric angular lattices; general geometry is R2.
   if(s.header.frame_id.empty()||s.header.stamp.sec<0||s.header.stamp.nanosec>=1000000000u||
      (s.header.stamp.sec==0&&s.header.stamp.nanosec==0)||s.ranges.size()<64||s.ranges.size()>8192||
      !std::isfinite(s.angle_min)||!std::isfinite(s.angle_max)||!std::isfinite(s.angle_increment)||
      s.angle_increment<=0||s.angle_max<=s.angle_min||s.angle_max-s.angle_min>6.28319f||
-     std::abs(s.angle_min+s.angle_max)>1e-3||
      std::abs((s.angle_max-s.angle_min)-(s.ranges.size()-1)*s.angle_increment)>1e-3||
      !std::isfinite(s.range_min)||!std::isfinite(s.range_max)||s.range_min<0||s.range_max<=s.range_min)return;
   last_scan=s;

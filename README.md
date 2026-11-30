@@ -9,3 +9,5 @@ The very low computational cost (0.9 milliseconds on a single CPU core) together
 For a full description of the algorithm, please refer to: **Planar Odometry from a Radial Laser Scanner. A Range Flow-based Approach. ICRA 2016** Available at: http://mapir.uma.es/papersrepo/2016/2016_Jaimez_ICRA_RF2O.pdf
 ## Fork development
 See [roadmap](docs/roadmap.md). Default TF and ground-truth initialization disabled. Legacy Odometry has unknown covariance, diagnostic only; it may reset after a gap. R1 admits symmetric angular lattices only; arbitrary geometry is R2. Native interval output and validated uncertainty are subsequent gates. Jazzy x86-64/AArch64 CI.
+
+R2 adds actual noncentered angular lattice at every pyramid level (positive increments, <= 2pi aperture) and optional pair_local=true to eliminate the previous-pair velocity prior. Legacy mode retains smoothing by default. Native fusion remains disabled until independent uncertainty and transport gates pass.
